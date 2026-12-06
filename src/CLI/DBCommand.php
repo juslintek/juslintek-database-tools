@@ -1,32 +1,41 @@
 <?php declare(strict_types=1);
-namespace Gratis\DB\CLI;
 
-use Gratis\DB\CompatibilityScanner;
-use Gratis\DB\DropinManager;
-use Gratis\DB\Migrator;
+namespace Juslintek\DatabaseTools\CLI;
 
-/** WP-CLI commands: wp gratis-db <subcommand> */
+defined('ABSPATH') || exit;
+
+use Juslintek\DatabaseTools\CompatibilityScanner;
+use Juslintek\DatabaseTools\DropinManager;
+use Juslintek\DatabaseTools\Migrator;
+
+/** WP-CLI commands: wp juslintek-db <subcommand> */
 final class DBCommand {
 
     /**
      * Show SQLite module status.
      *
      * ## EXAMPLES
-     *     wp gratis-db status
+     *     wp juslintek-db status
      *
      * @when after_wp_load
      */
     public function status($args, $assoc_args): void {
         unset($args, $assoc_args);
-        $dropin = new DropinManager();
-        \WP_CLI::log('=== Gratis DB Status ===');
+        $dropin   = new DropinManager();
+        $migrator = new Migrator($dropin);
+        $dbLabel  = $migrator->isAlreadySqlite()
+            ? 'SQLite (' . $dropin->targetSqlitePath() . ')'
+            : 'MySQL (' . (defined('DB_HOST') ? (string) constant('DB_HOST') : 'localhost') . ')';
+
+        \WP_CLI::log('=== Juslintek Database Tools Status ===');
         \WP_CLI::log('ext-sqlite3: ' . (extension_loaded('sqlite3') ? '✓ available' : '✗ missing'));
-        \WP_CLI::log('Current database: MySQL (' . DB_HOST . ')');
-        \WP_CLI::log('db.php drop-in: ' . $dropin->currentDropin());
+        \WP_CLI::log('pdo_sqlite:  ' . (extension_loaded('pdo_sqlite') ? '✓ available' : '✗ missing'));
+        \WP_CLI::log('Current database: ' . $dbLabel);
+        \WP_CLI::log('db.php drop-in:   ' . $dropin->currentDropin());
 
         $issues = $dropin->canInstall();
         if (empty($issues)) {
-            \WP_CLI::log("SQLite migration: ready (run 'wp gratis-db scan' first)");
+            \WP_CLI::log("SQLite migration: ready (run 'wp juslintek-db scan' first)");
         } else {
             \WP_CLI::log('SQLite migration: blocked');
             foreach ($issues as $issue) {
@@ -39,7 +48,7 @@ final class DBCommand {
      * Scan plugins and theme for SQLite compatibility.
      *
      * ## EXAMPLES
-     *     wp gratis-db scan
+     *     wp juslintek-db scan
      *
      * @when after_wp_load
      */
@@ -60,10 +69,10 @@ final class DBCommand {
         \WP_CLI::log('');
         \WP_CLI::log('Issues found:');
         foreach ($result['issues'] as $issue) {
-            $icon = ($issue['severity'] ?? '') === 'critical' ? '✗' : '⚠';
+            $icon   = ($issue['severity'] ?? '') === 'critical' ? '✗' : '⚠';
             $source = $issue['source'] ?? 'unknown';
             $detail = $issue['detail'] ?? '';
-            $file = isset($issue['file']) ? " ({$issue['file']})" : '';
+            $file   = isset($issue['file']) ? " ({$issue['file']})" : '';
             \WP_CLI::log("  {$icon} [{$source}] {$detail}{$file}");
         }
 
@@ -76,10 +85,10 @@ final class DBCommand {
     }
 
     /**
-     * Show the real MySQL → SQLite migration plan (tables, row counts, blockers).
+     * Show the MySQL -> SQLite migration plan (tables, row counts, blockers).
      *
      * ## EXAMPLES
-     *     wp gratis-db plan
+     *     wp juslintek-db plan
      *
      * @when after_wp_load
      */
@@ -92,20 +101,19 @@ final class DBCommand {
             return;
         }
         if (empty($plan['blockers'])) {
-            \WP_CLI::success("No blockers. Preview with 'wp gratis-db migrate --dry-run', then run 'wp gratis-db migrate'.");
+            \WP_CLI::success("No blockers. Preview with 'wp juslintek-db migrate --dry-run', then run 'wp juslintek-db migrate'.");
         } else {
             \WP_CLI::warning('Migration is blocked. Resolve the issues above first.');
         }
     }
 
     /**
-     * Migrate the MySQL database to SQLite.
+     * Copy the MySQL database into a new SQLite database file and verify row counts.
      *
      * Runs readiness + compatibility checks, takes a pre-migration MySQL backup,
      * copies every base table row-by-row into a new SQLite database (preserving IDs
-     * and serialized data), installs the SQLite db.php drop-in, then verifies row
-     * counts. The MySQL database is never modified — roll back with
-     * `wp gratis-db rollback`.
+     * and serialized data), then verifies row counts. Does not write wp-content/db.php;
+     * inspect or export the drop-in with `wp juslintek-db dropin --export`.
      *
      * ## OPTIONS
      *
@@ -113,15 +121,14 @@ final class DBCommand {
      * : Report the plan and readiness without writing anything.
      *
      * [--yes]
-     * : Skip the confirmation prompt. The switch is destructive: it installs the
-     *   SQLite drop-in so the next page load uses SQLite.
+     * : Skip the confirmation prompt.
      *
      * [--skip-backup]
      * : Skip the pre-migration MySQL logical backup (not recommended).
      *
      * ## EXAMPLES
-     *     wp gratis-db migrate --dry-run
-     *     wp gratis-db migrate --yes
+     *     wp juslintek-db migrate --dry-run
+     *     wp juslintek-db migrate --yes
      *
      * @when after_wp_load
      */
@@ -150,7 +157,7 @@ final class DBCommand {
         }
 
         \WP_CLI::confirm(
-            'This installs the SQLite drop-in and switches the database backend on the next page load. Continue?',
+            'This creates the target SQLite database and copies all MySQL tables. MySQL is not modified. Continue?',
             $assoc_args
         );
 
@@ -174,40 +181,59 @@ final class DBCommand {
             foreach ($mismatches as $table => $counts) {
                 \WP_CLI::log("  ✗ {$table}: MySQL {$counts['mysql']} vs SQLite {$counts['sqlite']}");
             }
-            \WP_CLI::error('Verification failed. MySQL is untouched — run `wp gratis-db rollback` to remove the drop-in.');
+            \WP_CLI::error('Verification failed. MySQL is untouched.');
             return;
         }
 
-        \WP_CLI::success('Migration complete and verified. Reload the site; if anything is wrong, run `wp gratis-db rollback`.');
+        \WP_CLI::success("Data copy complete and verified. Export the drop-in with 'wp juslintek-db dropin --export' and place it at {$result['dropin_path']} when ready.");
     }
 
     /**
-     * Roll back the SQLite switch by removing the Gratis-managed db.php drop-in.
-     *
-     * WordPress returns to the untouched MySQL database on the next page load.
+     * Inspect db.php drop-in status or output its generated contents.
      *
      * ## OPTIONS
      *
-     * [--yes]
-     * : Skip the confirmation prompt.
+     * [--export]
+     * : Print the generated db.php drop-in PHP code to stdout.
      *
      * ## EXAMPLES
-     *     wp gratis-db rollback
+     *     wp juslintek-db dropin
+     *     wp juslintek-db dropin --export > wp-content/db.php
+     *
+     * @when after_wp_load
+     */
+    public function dropin($args, $assoc_args): void {
+        unset($args);
+        $dropin = new DropinManager();
+        if (isset($assoc_args['export'])) {
+            $generated = $dropin->generateDropinContents();
+            if (null === $generated['contents']) {
+                \WP_CLI::error((string) ($generated['error'] ?? 'Could not generate db.php contents.'));
+                return;
+            }
+            // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- Raw PHP file stdout export requested by CLI flag.
+            echo $generated['contents'];
+            return;
+        }
+
+        \WP_CLI::log('Drop-in path:   ' . $dropin->dropinPath());
+        \WP_CLI::log('Current drop-in: ' . $dropin->currentDropin());
+        \WP_CLI::log($dropin->installInstructions());
+    }
+
+    /**
+     * Show instructions for rolling back from SQLite to MySQL.
+     *
+     * ## EXAMPLES
+     *     wp juslintek-db rollback
      *
      * @when after_wp_load
      */
     public function rollback($args, $assoc_args): void {
-        unset($args);
-        \WP_CLI::confirm('Remove the SQLite db.php drop-in and return to MySQL on the next page load?', $assoc_args);
-
-        $result = (new DropinManager())->uninstall();
-        if (!empty($result['error'])) {
-            \WP_CLI::error($result['error']);
-            return;
-        }
-
-        $suffix = !empty($result['restored']) ? ' A previously backed-up db.php was restored.' : '';
-        \WP_CLI::success('Drop-in removed. WordPress will use MySQL on the next page load.' . $suffix);
+        unset($args, $assoc_args);
+        $dropin = new DropinManager();
+        \WP_CLI::log('Juslintek Database Tools does not modify or delete files in wp-content/.');
+        \WP_CLI::log('To roll back to MySQL, remove or rename: ' . $dropin->dropinPath());
     }
 
     /** Pretty-print a migration plan array (shared by plan + migrate --dry-run). */
@@ -233,7 +259,7 @@ final class DBCommand {
 
         if (!empty($plan['tables'])) {
             $items = array_map(
-                static fn($t) => ['table' => $t['name'], 'rows' => $t['rows']],
+                static fn($t): array => ['table' => $t['name'], 'rows' => $t['rows']],
                 $plan['tables']
             );
             \WP_CLI\Utils\format_items('table', $items, ['table', 'rows']);

@@ -1,42 +1,42 @@
 <?php declare(strict_types=1);
 
-namespace Gratis\DB;
+namespace Juslintek\DatabaseTools;
 
 defined('ABSPATH') || exit;
 
 /**
  * Slow query logger.
  *
- * When enabled, captures queries that exceed a configurable threshold using
- * the data WordPress collects in {@see $wpdb->queries} (requires the
- * SAVEQUERIES constant). Slow queries are stored in a capped option so they
- * can be reviewed on the settings screen without an external APM tool.
+ * When enabled and WordPress's SAVEQUERIES constant is already active in
+ * wp-config.php, captures queries that exceed a configurable threshold from
+ * {@see $wpdb->queries}. Never defines core constants at runtime.
  */
 final class SlowQueryLog {
 
-    private const OPTION      = 'gratis_db_slow_queries';
+    private const OPTION      = 'juslintek_db_slow_queries';
     private const MAX_ENTRIES = 100;
 
-    /** Wire the shutdown capture hook when logging is enabled. */
+    /** Wire the shutdown capture hook when logging and SAVEQUERIES are active. */
     public static function init(): void {
-        if (!self::is_enabled()) {
+        if (!self::is_enabled() || !self::savequeries_enabled()) {
             return;
-        }
-        // Ensure WordPress records query timings so we have data to inspect.
-        if (!defined('SAVEQUERIES')) {
-            define('SAVEQUERIES', true);
         }
         add_action('shutdown', [__CLASS__, 'capture'], 0);
     }
 
-    /** Whether slow query logging is enabled. */
+    /** Whether slow query logging is enabled in plugin settings. */
     public static function is_enabled(): bool {
-        return (bool) get_option('gratis_db_slow_log_enabled', false);
+        return (bool) get_option('juslintek_db_slow_log_enabled', false);
+    }
+
+    /** Whether WordPress core SAVEQUERIES query recording is enabled. */
+    public static function savequeries_enabled(): bool {
+        return defined('SAVEQUERIES') && SAVEQUERIES;
     }
 
     /** The slow query threshold in seconds. */
     public static function threshold(): float {
-        $value = (float) get_option('gratis_db_slow_threshold', 0.05);
+        $value = (float) get_option('juslintek_db_slow_threshold', 0.05);
         return $value > 0 ? $value : 0.05;
     }
 
@@ -44,7 +44,7 @@ final class SlowQueryLog {
     public static function capture(): void {
         global $wpdb;
 
-        if (!isset($wpdb->queries) || !is_array($wpdb->queries) || empty($wpdb->queries)) {
+        if (!self::savequeries_enabled() || !isset($wpdb->queries) || !is_array($wpdb->queries) || empty($wpdb->queries)) {
             return;
         }
 

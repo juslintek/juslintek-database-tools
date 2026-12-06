@@ -1,36 +1,49 @@
 <?php declare(strict_types=1);
-namespace Gratis\DB;
+
+namespace Juslintek\DatabaseTools;
+
+defined('ABSPATH') || exit;
 
 /** Scans active plugins/themes for MySQL-specific features incompatible with SQLite. */
 final class CompatibilityScanner {
 
     private const INCOMPATIBLE_PATTERNS = [
-        'FULLTEXT'           => 'FULLTEXT indexes (not supported in SQLite)',
-        'SPATIAL'            => 'Spatial indexes',
-        'ON DUPLICATE KEY'   => 'ON DUPLICATE KEY UPDATE (use INSERT OR REPLACE)',
-        'FOUND_ROWS'         => 'SQL_CALC_FOUND_ROWS / FOUND_ROWS()',
-        'GROUP_CONCAT'       => 'GROUP_CONCAT (limited SQLite support)',
-        'REGEXP'             => 'REGEXP operator (requires extension)',
-        'REPLACE INTO'       => 'REPLACE INTO (supported but different semantics)',
+        'FULLTEXT'         => 'FULLTEXT indexes (not supported in SQLite)',
+        'SPATIAL'          => 'Spatial indexes',
+        'ON DUPLICATE KEY' => 'ON DUPLICATE KEY UPDATE (use INSERT OR REPLACE)',
+        'FOUND_ROWS'       => 'SQL_CALC_FOUND_ROWS / FOUND_ROWS()',
+        'GROUP_CONCAT'     => 'GROUP_CONCAT (limited SQLite support)',
+        'REGEXP'           => 'REGEXP operator (requires extension)',
+        'REPLACE INTO'     => 'REPLACE INTO (supported but different semantics)',
     ];
 
     /** @return array{compatible: bool, issues: array, scanned: int} */
     public function scan(): array {
-        $issues = [];
+        $issues  = [];
         $scanned = 0;
 
-        // Check ext-sqlite3
         if (!extension_loaded('sqlite3')) {
             $issues[] = ['severity' => 'critical', 'source' => 'system', 'detail' => 'ext-sqlite3 not available'];
             return ['compatible' => false, 'issues' => $issues, 'scanned' => 0];
         }
 
-        // Scan active plugins
-        $plugins = get_option('active_plugins', []);
+        $selfBasename = defined('JUSLINTEK_DB_FILE') ? plugin_basename((string) constant('JUSLINTEK_DB_FILE')) : '';
+        $plugins      = get_option('active_plugins', []);
+        if (!is_array($plugins)) {
+            $plugins = [];
+        }
+
         foreach ($plugins as $plugin) {
-            if (str_starts_with($plugin, 'gratis-db/')) continue; // Don't scan ourselves
+            if (!is_string($plugin) || '' === $plugin) {
+                continue;
+            }
+            if ($plugin === $selfBasename || str_starts_with($plugin, 'juslintek-database-tools/') || str_starts_with($plugin, 'gratis-db/')) {
+                continue;
+            }
             $dir = WP_PLUGIN_DIR . '/' . dirname($plugin);
-            if (!is_dir($dir)) continue;
+            if (!is_dir($dir)) {
+                continue;
+            }
             $found = $this->scanDirectory($dir);
             ++$scanned;
             foreach ($found as $issue) {
@@ -38,7 +51,6 @@ final class CompatibilityScanner {
             }
         }
 
-        // Scan active theme
         $themeDir = get_stylesheet_directory();
         if (is_dir($themeDir)) {
             $found = $this->scanDirectory($themeDir);
@@ -48,7 +60,7 @@ final class CompatibilityScanner {
             }
         }
 
-        $critical = array_filter($issues, fn($i) => ($i['severity'] ?? '') === 'critical');
+        $critical = array_filter($issues, static fn($i): bool => ($i['severity'] ?? '') === 'critical');
         return [
             'compatible' => empty($critical),
             'issues'     => $issues,
@@ -58,7 +70,7 @@ final class CompatibilityScanner {
 
     private function scanDirectory(string $dir): array {
         $issues = [];
-        $it = new \RecursiveIteratorIterator(
+        $it     = new \RecursiveIteratorIterator(
             new \RecursiveDirectoryIterator($dir, \FilesystemIterator::SKIP_DOTS)
         );
 

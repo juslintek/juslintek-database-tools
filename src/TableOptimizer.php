@@ -1,14 +1,23 @@
 <?php declare(strict_types=1);
 
-namespace Gratis\DB;
+namespace Juslintek\DatabaseTools;
 
 defined('ABSPATH') || exit;
 
 /**
  * Lists database tables with their size and reclaimable overhead, and runs
- * OPTIMIZE TABLE to reclaim space and defragment indexes.
+ * OPTIMIZE TABLE (or ANALYZE on SQLite) to reclaim space and refresh stats.
  */
 final class TableOptimizer {
+
+    /** Detect whether the active database engine is SQLite. */
+    private static function is_sqlite(): bool {
+        global $wpdb;
+        if (defined('DB_ENGINE') && 'sqlite' === constant('DB_ENGINE')) {
+            return true;
+        }
+        return is_object($wpdb) && false !== stripos(get_class($wpdb), 'sqlite');
+    }
 
     /**
      * Return size/overhead information for every table in the WordPress database.
@@ -17,6 +26,31 @@ final class TableOptimizer {
      */
     public static function tables(): array {
         global $wpdb;
+
+        if (self::is_sqlite()) {
+            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+            $names = $wpdb->get_col("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name");
+            if (!is_array($names)) {
+                return [];
+            }
+            $tables = [];
+            foreach ($names as $name) {
+                $safe = preg_replace('/[^A-Za-z0-9_]/', '', (string) $name);
+                if ('' === $safe) {
+                    continue;
+                }
+                // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+                $count    = (int) $wpdb->get_var($wpdb->prepare('SELECT COUNT(*) FROM %i', $safe));
+                $tables[] = [
+                    'name'     => (string) $name,
+                    'engine'   => 'SQLite',
+                    'rows'     => $count,
+                    'size'     => 0,
+                    'overhead' => 0,
+                ];
+            }
+            return $tables;
+        }
 
         // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared
         $rows = $wpdb->get_results('SHOW TABLE STATUS', ARRAY_A);
@@ -46,10 +80,17 @@ final class TableOptimizer {
     public static function optimize(array $names = []): array {
         global $wpdb;
 
+        $existing = self::tables();
         if (empty($names)) {
-            $names = array_map(static fn($t) => $t['name'], self::tables());
+            $names = array_map(static fn($t): string => $t['name'], $existing);
         }
 
+        $overheadByName = [];
+        foreach ($existing as $t) {
+            $overheadByName[$t['name']] = $t['overhead'];
+        }
+
+        $isSqlite  = self::is_sqlite();
         $reclaim   = 0;
         $optimized = 0;
         foreach ($names as $name) {
@@ -57,15 +98,14 @@ final class TableOptimizer {
             if ('' === $name) {
                 continue;
             }
-            // Capture the overhead before optimizing for a reclaim estimate.
-            foreach (self::tables() as $t) {
-                if ($t['name'] === $name) {
-                    $reclaim += $t['overhead'];
-                    break;
-                }
+            $reclaim += $overheadByName[$name] ?? 0;
+            if ($isSqlite) {
+                // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- explicit admin table statistics refresh on SQLite.
+                $result = $wpdb->query($wpdb->prepare('ANALYZE %i', $name));
+            } else {
+                // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- explicit admin table optimization.
+                $result = $wpdb->query($wpdb->prepare('OPTIMIZE TABLE %i', $name));
             }
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- explicit admin table optimization.
-            $result = $wpdb->query($wpdb->prepare('OPTIMIZE TABLE %i', $name));
             if (false !== $result) {
                 ++$optimized;
             }

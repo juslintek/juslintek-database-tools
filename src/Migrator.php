@@ -1,6 +1,6 @@
 <?php declare(strict_types=1);
 
-namespace Gratis\DB;
+namespace Juslintek\DatabaseTools;
 
 defined('ABSPATH') || exit;
 
@@ -23,16 +23,12 @@ defined('ABSPATH') || exit;
  *     internal `_mysql_data_types_cache` table the translator relies on. Hand-rolling
  *     the SQLite schema would NOT be runtime-compatible.
  *  4. Row-by-row data copy via PDO prepared statements, preserving primary-key IDs
- *     and serialized payloads exactly.
+ *     and serialized payloads exactly (paged with LIMIT/OFFSET for typical WP DBs).
  *  5. Per-table row-count verification with mismatch reporting.
  *
- * The MySQL database is read-only throughout. Rolling back is simply removing the
- * db.php drop-in (see {@see DropinManager::uninstall()}); WordPress then boots back
- * onto the untouched MySQL database.
- *
- * ponytail: data is paged with LIMIT/OFFSET (O(n^2) for very large tables) and the
- * backup is a logical SQL dump — both are fine for typical WordPress installs; for
- * multi-million-row tables prefer a native dump/restore.
+ * The MySQL database is read-only throughout. Activation happens only when the
+ * administrator places the generated db.php drop-in at wp-content/db.php;
+ * removing that file returns WordPress to the untouched MySQL database.
  */
 final class Migrator {
 
@@ -66,13 +62,10 @@ final class Migrator {
 		$warnings = [];
 
 		if ($this->isAlreadySqlite()) {
-			$blockers[] = __('The site is already running on SQLite; there is no MySQL source to migrate.', 'gratis-db');
+			$blockers[] = __('The site is already running on SQLite; there is no MySQL source to migrate.', 'juslintek-database-tools');
 		}
 		if (!extension_loaded('pdo_sqlite')) {
-			$blockers[] = __('PHP extension pdo_sqlite is not loaded.', 'gratis-db');
-		}
-		if (null === $this->dropin->pluginPath()) {
-			$blockers[] = __('The sqlite-database-integration plugin (with db.copy) was not found in the plugins directory.', 'gratis-db');
+			$blockers[] = __('PHP extension pdo_sqlite is not loaded.', 'juslintek-database-tools');
 		}
 		foreach ($this->dropin->canInstall() as $issue) {
 			$blockers[] = $issue;
@@ -82,9 +75,9 @@ final class Migrator {
 		foreach ($scan['issues'] as $issue) {
 			$label = ($issue['detail'] ?? '') . ' [' . ($issue['source'] ?? 'unknown') . ']';
 			if (($issue['severity'] ?? '') === 'critical') {
-				$blockers[] = __('Compatibility', 'gratis-db') . ': ' . $label;
+				$blockers[] = __('Compatibility', 'juslintek-database-tools') . ': ' . $label;
 			} else {
-				$warnings[] = __('Compatibility', 'gratis-db') . ': ' . $label;
+				$warnings[] = __('Compatibility', 'juslintek-database-tools') . ': ' . $label;
 			}
 		}
 
@@ -154,14 +147,15 @@ final class Migrator {
 	/**
 	 * Run the migration.
 	 *
+	 * Copies MySQL schema and rows into the target SQLite file and verifies row counts.
+	 * Does not write wp-content/db.php; returns placement instructions for the drop-in.
+	 *
 	 * @param bool $dryRun     When true, only the plan is returned; nothing is written.
 	 * @param bool $takeBackup When true (default), a logical MySQL backup is written first.
 	 * @return array Structured result.
 	 * @throws \RuntimeException On a hard failure that aborts the migration.
 	 */
 	public function migrate(bool $dryRun = false, bool $takeBackup = true): array {
-		global $wpdb;
-
 		$plan = $this->plan();
 
 		if ($dryRun) {
@@ -174,7 +168,7 @@ final class Migrator {
 				esc_html(
 					sprintf(
 						/* translators: %s: semicolon-separated list of blocking issues. */
-						__('Migration blocked: %s', 'gratis-db'),
+						__('Migration blocked: %s', 'juslintek-database-tools'),
 						implode('; ', $plan['blockers'])
 					)
 				)
@@ -197,7 +191,7 @@ final class Migrator {
 				esc_html(
 					sprintf(
 						/* translators: %s: SQLite database file path. */
-						__('Target SQLite database already exists and is not empty: %s. Move it aside before migrating.', 'gratis-db'),
+						__('Target SQLite database already exists and is not empty: %s. Move it aside before migrating.', 'juslintek-database-tools'),
 						$target
 					)
 				)
@@ -224,7 +218,7 @@ final class Migrator {
 				if (null === $createSql || '' === $createSql) {
 					throw new \RuntimeException(
 						esc_html(
-							sprintf(/* translators: %s: table name. */ __('Could not read the schema for table %s.', 'gratis-db'), $name)
+							sprintf(/* translators: %s: table name. */ __('Could not read the schema for table %s.', 'juslintek-database-tools'), $name)
 						)
 					);
 				}
@@ -237,7 +231,7 @@ final class Migrator {
 						esc_html(
 							sprintf(
 								/* translators: 1: table name, 2: translator error message. */
-								__('SQLite table %1$s was not created: %2$s', 'gratis-db'),
+								__('SQLite table %1$s was not created: %2$s', 'juslintek-database-tools'),
 								$name,
 								(string) $translator->get_error_message()
 							)
@@ -259,7 +253,7 @@ final class Migrator {
 			}
 			throw new \RuntimeException(
 				esc_html(
-					sprintf(/* translators: %s: error message. */ __('Migration aborted during data copy: %s', 'gratis-db'), $e->getMessage())
+					sprintf(/* translators: %s: error message. */ __('Migration aborted during data copy: %s', 'juslintek-database-tools'), $e->getMessage())
 				),
 				0,
 				// phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- Previous Throwable for chaining, not output.
@@ -267,31 +261,19 @@ final class Migrator {
 			);
 		}
 
-		// 3) Install the drop-in LAST so the current request stays on MySQL.
-		$install = $this->dropin->install();
-		if (empty($install['installed'])) {
-			throw new \RuntimeException(
-				esc_html(
-					sprintf(
-						/* translators: %s: drop-in install error message. */
-						__('Data was copied but the db.php drop-in could not be installed: %s', 'gratis-db'),
-						(string) ($install['error'] ?? 'unknown')
-					)
-				)
-			);
-		}
-
-		// 4) Verify per-table row counts.
+		// 3) Verify per-table row counts.
 		$verify = $this->verify($pdo, $plan['tables']);
 
 		return [
-			'dry_run'       => false,
-			'backup'        => $backupFile,
-			'target_sqlite' => $target,
-			'tables_copied' => $copied,
-			'verification'  => $verify,
-			'dropin_backup' => $install['backup'] ?? null,
-			'ok'            => empty($verify['mismatches']),
+			'dry_run'             => false,
+			'backup'              => $backupFile,
+			'target_sqlite'       => $target,
+			'tables_copied'       => $copied,
+			'verification'        => $verify,
+			'dropin_installed'    => $this->dropin->isInstalled(),
+			'dropin_path'         => $this->dropin->dropinPath(),
+			'dropin_instructions' => $this->dropin->installInstructions(),
+			'ok'                  => empty($verify['mismatches']),
 		];
 	}
 
@@ -373,7 +355,7 @@ final class Migrator {
 				}
 				throw new \RuntimeException(
 					esc_html(
-						sprintf(/* translators: 1: table name, 2: error message. */ __('Row copy failed for %1$s: %2$s', 'gratis-db'), $name, $e->getMessage())
+						sprintf(/* translators: 1: table name, 2: error message. */ __('Row copy failed for %1$s: %2$s', 'juslintek-database-tools'), $name, $e->getMessage())
 					),
 					0,
 					// phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- Previous Throwable for chaining, not output.
@@ -401,7 +383,7 @@ final class Migrator {
 	private function newTranslator(string $target): \WP_SQLite_Translator {
 		$plugin = $this->dropin->pluginPath();
 		if (null === $plugin) {
-			throw new \RuntimeException(esc_html__('sqlite-database-integration plugin not found.', 'gratis-db'));
+			throw new \RuntimeException(esc_html__('sqlite-database-integration plugin not found.', 'juslintek-database-tools'));
 		}
 		$base = $plugin . '/wp-includes/sqlite';
 
@@ -419,7 +401,7 @@ final class Migrator {
 				if (!file_exists($path)) {
 					throw new \RuntimeException(
 						esc_html(
-							sprintf(/* translators: %s: file name. */ __('Missing SQLite integration file: %s', 'gratis-db'), $file)
+							sprintf(/* translators: %s: file name. */ __('Missing SQLite integration file: %s', 'juslintek-database-tools'), $file)
 						)
 					);
 				}
@@ -481,13 +463,13 @@ final class Migrator {
 		if (false === $handle) {
 			throw new \RuntimeException(
 				esc_html(
-					sprintf(/* translators: %s: file path. */ __('Could not open backup file for writing: %s', 'gratis-db'), $file)
+					sprintf(/* translators: %s: file path. */ __('Could not open backup file for writing: %s', 'juslintek-database-tools'), $file)
 				)
 			);
 		}
 
 		try {
-			$this->write($handle, "-- Gratis DB pre-migration MySQL backup\n-- Generated: " . gmdate('c') . "\nSET FOREIGN_KEY_CHECKS=0;\n");
+			$this->write($handle, "-- Juslintek Database Tools pre-migration MySQL backup\n-- Generated: " . gmdate('c') . "\nSET FOREIGN_KEY_CHECKS=0;\n");
 
 			foreach ($tables as $t) {
 				$name = $t['name'];
@@ -539,7 +521,7 @@ final class Migrator {
 	private function write($handle, string $data): void {
 		// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite
 		if (false === fwrite($handle, $data)) {
-			throw new \RuntimeException(esc_html__('Failed writing the MySQL backup file.', 'gratis-db'));
+			throw new \RuntimeException(esc_html__('Failed writing the MySQL backup file.', 'juslintek-database-tools'));
 		}
 	}
 

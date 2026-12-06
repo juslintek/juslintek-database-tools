@@ -1,4 +1,4 @@
-=== Gratis DB ===
+=== Juslintek Database Tools ===
 Contributors: juslintek
 Tags: sqlite, database, migration, performance, optimization
 Requires at least: 6.2
@@ -8,44 +8,44 @@ Stable tag: 1.0.0
 License: GPL-2.0-or-later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
-Optional SQLite database module with a compatibility scanner and safe drop-in management.
+SQLite compatibility scanner, MySQL-to-SQLite data copier, table optimizer, slow query log, and read-only db.php drop-in generator.
 
 == Description ==
 
-Optional SQLite database module with a compatibility scanner and safe drop-in management.
-
-Part of the Gratis suite — a collection of free, no-upsell WordPress plugins.
+Juslintek Database Tools provides database diagnostics, MySQL-to-SQLite migration planning, and read-only `wp-content/db.php` drop-in generation.
 
 **Features:**
 
-* Optional SQLite database drop-in management
-* Compatibility scanner before switching backends
-* Table optimization with size and overhead reporting
-* Slow query logging with a configurable threshold
-
-**Philosophy:**
-
-Everything is free. No "Pro" version, no locked features, no nag screens. Optional managed cloud services may be offered separately to cover infrastructure costs.
+* Compatibility scanner for active plugins and themes before migrating to SQLite
+* Read-only `wp-content/db.php` drop-in inspection, preview, and downloadable setup file (requires the `sqlite-database-integration` plugin; never modifies `wp-content/db.php` automatically)
+* MySQL-to-SQLite schema and row copier with pre-migration SQL backup and per-table row-count verification
+* Table size and overhead reporting with `OPTIMIZE TABLE` / SQLite `ANALYZE` support
+* Slow query log that records slow queries from `$wpdb->queries` when `SAVEQUERIES` is enabled in `wp-config.php`
+* WP-CLI commands (`wp juslintek-db status`, `scan`, `plan`, `migrate`, `dropin`, `rollback`)
 
 == Installation ==
 
 1. Upload the plugin folder to `/wp-content/plugins/`.
 2. Activate the plugin through the **Plugins** menu in WordPress.
-3. Configure it from its settings screen in the WordPress admin.
+3. Open **Tools → Database Tools** in the WordPress admin.
 
 == Frequently Asked Questions ==
 
-= Is this plugin really free? =
+= Does this plugin write wp-content/db.php automatically? =
 
-Yes. Everything is free — no "Pro" version, no locked features, and no nag screens. Optional managed cloud services may be offered separately to cover infrastructure costs.
+No. To avoid modifying files outside the plugin directory, Juslintek Database Tools inspects `wp-content/db.php` read-only and provides a downloadable/copyable `db.php` file (along with `wp juslintek-db dropin --export`) that you place manually.
+
+= Why does the slow query log ask me to enable SAVEQUERIES? =
+
+Defining `SAVEQUERIES` globally in a plugin adds overhead to every request. Enable `define( 'SAVEQUERIES', true );` in `wp-config.php` only when profiling queries; the plugin reads `$wpdb->queries` when it is active.
 
 = Does this plugin make external HTTP requests? =
 
-No. This plugin runs entirely locally and does not phone home or send analytics.
+No. This plugin runs entirely locally and does not send telemetry or contact external servers.
 
 = Where do I get support? =
 
-Open an issue on the plugin's GitHub repository.
+Open an issue on the plugin's GitHub repository: https://github.com/juslintek/juslintek-database-tools
 
 == Changelog ==
 
